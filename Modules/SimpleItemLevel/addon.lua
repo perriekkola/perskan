@@ -584,7 +584,12 @@ ns:RegisterAddonHook("Blizzard_InspectUI", function()
             self:Hide()
             if InspectFrame.unit then
                 -- Classic Era Anniversary specifically seems to trigger this with timings that cause an error here
-                InspectPaperDollFrame_UpdateButtons()
+                -- [Perskan] a method on the frame in current clients, see below
+                if InspectPaperDollFrame.UpdateButtons then
+                    InspectPaperDollFrame:UpdateButtons()
+                elseif _G.InspectPaperDollFrame_UpdateButtons then
+                    InspectPaperDollFrame_UpdateButtons()
+                end
             end
         end
     end)
@@ -598,7 +603,7 @@ ns:RegisterAddonHook("Blizzard_InspectUI", function()
         -- print("updating button", button:GetName(), item and not item.itemLink and "incomplete" or item.itemLink or "X")
     end)
     local avglevel
-    hooksecurefunc("InspectPaperDollFrame_UpdateButtons", function()
+    local function updateAverageLevel()
         if not avglevel then
             avglevel = InspectModelFrame:CreateFontString(nil, "OVERLAY")
             avglevel:SetFontObject(NumberFontNormal)
@@ -606,7 +611,13 @@ ns:RegisterAddonHook("Blizzard_InspectUI", function()
             avglevel:SetPoint("BOTTOM", 0, (isClassic and LE_EXPANSION_LEVEL_CURRENT < LE_EXPANSION_MISTS_OF_PANDARIA) and 0 or 20)
         end
         AddAverageLevelToFontString(InspectFrame.unit or "target", avglevel)
-    end)
+    end
+    -- [Perskan] Blizzard moved this global onto InspectPaperDollFrameMixin
+    if InspectPaperDollFrame.UpdateButtons then
+        hooksecurefunc(InspectPaperDollFrame, "UpdateButtons", updateAverageLevel)
+    elseif _G.InspectPaperDollFrame_UpdateButtons then
+        hooksecurefunc("InspectPaperDollFrame_UpdateButtons", updateAverageLevel)
+    end
 end)
 
 -- Equipment flyout in character frame
