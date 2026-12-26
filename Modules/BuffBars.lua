@@ -4,11 +4,14 @@
 --   * anchorBuffBarsToWidgetFrame - park the viewer above the cast bar
 --   * anchorExtraQuestButton      - park ExtraQuestButton above the cast bar
 --
--- The two share the cast-bar anchor and a single event frame: the old code installed the
--- cast-bar SetPoint hook and the login init twice, once per anchor feature. Repositioning
--- is protected, so every path is guarded by InCombatLockdown and reasserted on
--- PLAYER_REGEN_ENABLED. These settings can't cleanly revert an Edit-Mode-owned frame at
--- runtime, so the settings window asks for a reload on change.
+-- The anchors are held by a slow poll on a frame of our own that puts a frame back only when
+-- it has drifted. Events alone can't do it: Edit Mode re-anchors the viewer, and the
+-- ExtraQuestButton addon re-applies its own saved position, both in response to the same
+-- EDIT_MODE_LAYOUTS_UPDATED we would be reacting to, so whoever handles it last wins. The
+-- poll also replaces hooks that ran inside Blizzard's execution. Repositioning is protected,
+-- so it waits out combat, and it stands aside while Edit Mode is open. These settings can't
+-- cleanly revert an Edit-Mode-owned frame at runtime, so the settings window asks for a
+-- reload on change.
 --
 -- Tracked bar stacking taint rule
 -- -------------------------------
@@ -38,46 +41,39 @@ local function GetBottomAnchorFrame()
     return PlayerCastingBarFrame or UIParent
 end
 
-local function RepositionBuffBarsAboveWidget()
-    if not Perskan.db.profile.anchorBuffBarsToWidgetFrame then return end
-    if not BuffBarCooldownViewer then return end
-    if InCombatLockdown() then return end
-
-    local anchor, yOffset
-    if Perskan.db.profile.anchorExtraQuestButton and ExtraQuestButton and ExtraQuestButton:IsShown() then
-        anchor, yOffset = ExtraQuestButton, 15
-    else
-        anchor, yOffset = GetBottomAnchorFrame(), 20
+-- Put frame's BOTTOM yOffset above anchor's TOP, unless it is there already.
+local function HoldAbove(frame, anchor, yOffset)
+    local point, relativeTo, relativePoint, x, y = frame:GetPoint(1)
+    if frame:GetNumPoints() == 1 and point == "BOTTOM" and relativeTo == anchor
+        and relativePoint == "TOP" and math.abs(x) < 0.1 and math.abs(y - yOffset) < 0.1 then
+        return
     end
-    if not anchor then return end
 
-    -- The cooldown viewer is an aura-driven Edit Mode system; SetPoint can raise a
-    -- forbidden-aspect error under the 12.1 security model, so guard it.
-    pcall(function()
-        BuffBarCooldownViewer:ClearAllPoints()
-        BuffBarCooldownViewer:SetPoint("BOTTOM", anchor, "TOP", 0, yOffset)
-    end)
-
+    frame:ClearAllPoints()
+    frame:SetPoint("BOTTOM", anchor, "TOP", 0, yOffset)
 end
 
-local function RepositionExtraQuestButton()
-    if not Perskan.db.profile.anchorExtraQuestButton then return end
-    if not ExtraQuestButton then return end
+-- Each frame gets its own pcall: SetPoint can raise under the 12.1 security model, and one
+-- frame refusing to move must not stop the other from being anchored.
+local function HoldAnchors()
     if InCombatLockdown() then return end
+    if EditModeManagerFrame and EditModeManagerFrame:IsShown() then return end
 
-    local anchor = GetBottomAnchorFrame()
-    if not anchor then return end
+    local profile = Perskan.db.profile
+    local castBar = GetBottomAnchorFrame()
+    local questButton = profile.anchorExtraQuestButton and ExtraQuestButton
 
-    ExtraQuestButton:ClearAllPoints()
-    ExtraQuestButton:SetPoint("BOTTOM", anchor, "TOP", 0, 20)
+    if questButton then
+        pcall(HoldAbove, questButton, castBar, 20)
+    end
 
-    RepositionBuffBarsAboveWidget()
-end
-
--- Reassert every managed position.
-local function RepositionAll()
-    RepositionExtraQuestButton()
-    RepositionBuffBarsAboveWidget()
+    if profile.anchorBuffBarsToWidgetFrame and BuffBarCooldownViewer then
+        if questButton and questButton:IsShown() then
+            pcall(HoldAbove, BuffBarCooldownViewer, questButton, 15)
+        else
+            pcall(HoldAbove, BuffBarCooldownViewer, castBar, 20)
+        end
+    end
 end
 
 --------------------------------------------------------------------------------
@@ -174,65 +170,24 @@ function Perskan:ApplyTrackedBarStacking()
     end
 end
 
-Perskan:RegisterModule("BuffBars", function(self)
-    self:ApplyTrackedBarStacking()
+local ANCHOR_INTERVAL = 0.2
 
-    -- Nothing below installs unless one of the two anchors is actually on. Both hooks
-    -- below run inside somebody else's execution - Blizzard's cast bar layout, the
-    -- ExtraQuestButton addon's show/hide - and an addon function that runs there taints
-    -- that execution whether or not it does any work. A tainted execution that goes on
-    -- to mark a Blizzard frame dirty hands its taint to the deferred update
-    -- (DirtiableMixin:MarkDirty -> RunNextFrame), which is how taint from this addon
-    -- ends up in layout passes that read secret values - the objective tracker's
-    -- ShouldShowMawBuffs aura read being the loud one in 12.1. Both settings are
-    -- reload-gated, so reading them once at login is the whole story.
+Perskan:RegisterModule("BuffBars", function(self)
+    -- Both settings are reload-gated, so reading them once at login is the whole story.
     if not (self.db.profile.anchorBuffBarsToWidgetFrame or self.db.profile.anchorExtraQuestButton) then
         return
     end
 
-    local eventFrame = CreateFrame("Frame")
-    eventFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
-    eventFrame:RegisterEvent("ADDON_LOADED")
-    eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
-    eventFrame:RegisterEvent("EDIT_MODE_LAYOUTS_UPDATED")
-
-    local initialized = false
-    eventFrame:SetScript("OnEvent", function(_, event)
-        if not (BuffBarCooldownViewer or ExtraQuestButton) then return end
-
-        if not initialized then
-            initialized = true
-
-            -- Single cast-bar hook re-anchors everything when the bar re-lays-out
-            -- (e.g. Edit Mode changes), replacing the two overlapping hooks the old
-            -- code installed.
-            local castBar = GetBottomAnchorFrame()
-            if castBar and castBar ~= UIParent then
-                hooksecurefunc(castBar, "SetPoint", function()
-                    if not InCombatLockdown() then
-                        RepositionAll()
-                    end
-                end)
-            end
-
-            -- ExtraQuestButton visibility affects the buff-bar anchor - but only
-            -- when both anchors are on, so the hooks stay off ExtraQuestButton's
-            -- frame in every other case.
-            if ExtraQuestButton and Perskan.db.profile.anchorExtraQuestButton
-                and Perskan.db.profile.anchorBuffBarsToWidgetFrame then
-                ExtraQuestButton:HookScript("OnShow", function()
-                    if not InCombatLockdown() then RepositionBuffBarsAboveWidget() end
-                end)
-                ExtraQuestButton:HookScript("OnHide", function()
-                    if not InCombatLockdown() then RepositionBuffBarsAboveWidget() end
-                end)
-            end
-
-            RepositionAll()
-        end
-
-        if event == "PLAYER_REGEN_ENABLED" or event == "EDIT_MODE_LAYOUTS_UPDATED" then
-            RepositionAll()
-        end
+    local elapsedSince = 0
+    CreateFrame("Frame"):SetScript("OnUpdate", function(_, elapsed)
+        elapsedSince = elapsedSince + elapsed
+        if elapsedSince < ANCHOR_INTERVAL then return end
+        elapsedSince = 0
+        HoldAnchors()
     end)
+end)
+
+-- Registered apart from the anchoring so neither can take the other down.
+Perskan:RegisterModule("TrackedBarStacking", function(self)
+    self:ApplyTrackedBarStacking()
 end)
