@@ -2,7 +2,7 @@
 ## Notes: Lua snippets altering the default UI
 ## Author: Per Riekkola
 ## Interface: 120107, 110207, 16001
-## Version: 1.1.56
+## Version: 1.1.57
 ## IconTexture: Interface\Icons\ability_titankeeper_testofconfidence
 ## SavedVariables: PerskanDB, BindPadVars, SimpleItemLevelDB
 
