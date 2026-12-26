@@ -12,30 +12,25 @@
 --
 -- Tracked bar stacking taint rule
 -- -------------------------------
--- There used to be two more settings here - collapseTrackedBarGaps and trackedBarSortMode -
--- which closed the holes inactive bars leave behind and ordered the visible bars by time
--- remaining. Both are gone, and nothing in this addon may touch the viewer's item frames
--- again, because in 12.1 the cooldown viewer keeps its aura lookup in a table created by
--- CreateSecureAuraInstanceMap (Blizzard_CooldownViewer/CooldownViewerSecure.lua):
+--   * collapseTrackedBarGaps - close the holes inactive bars leave behind
+--   * trackedBarGrowth       - "up" or "down", which end of the viewer the stack starts at
 --
---     settablesecurity(auraInstanceMapProxy, Enum.TableSecurityOption.DisallowTaintedAccess)
+-- An earlier version of this (removed in 1.1.40) broke the cooldown viewer. In 12.1 it
+-- keeps its aura lookup in a table created by CreateSecureAuraInstanceMap
+-- (Blizzard_CooldownViewer/CooldownViewerSecure.lua) that is flagged DisallowTaintedAccess,
+-- and Blizzard's aura pipeline shows and hides item frames and indexes that map in the same
+-- execution. Taint that gets into that execution surfaces as
 --
--- Aura instance IDs are secret in 12.x, so the viewer declassifies them behind that proxy
--- and the engine refuses to index it from a tainted execution. Blizzard's own aura pipeline
--- shows and hides item frames and reads that map in the same call - see
--- CooldownViewerMixin:OnUnitAura, which runs itemFrame:OnUnitAuraAddedEvent() for every
--- active frame and then indexes the map in CheckAuraAddedAlertTriggers, and the item frame
--- pool's reset callback, which hides a frame and then clears its aura instance info. Any
--- taint this addon leaves on an item frame therefore surfaces as
+--     attempted to index a table that cannot be accessed while tainted (execution tainted
+--     by 'Perskan')
 --
---     CooldownViewer.lua:1865: attempted to index a table that cannot be accessed while
---     tainted (execution tainted by 'Perskan')
---
--- and it is unfixable from an addon: clearing includeAsLayoutChildWhenHidden is the only
--- lever that closes the gaps, hooking each frame's OnShow/OnHide is the only way to know a
--- bar came or went, and re-anchoring the bars is the only way to sort them. All three write
--- to or hook frames the secured aura map is read alongside. Blizzard's fixed slots - gaps
--- and all - are what the Cooldown Manager gives us.
+-- That version let taint in by writing Lua fields onto the item frames
+-- (includeAsLayoutChildWhenHidden, a "hooked" marker), hooking their OnShow/OnHide and the
+-- viewer's Layout/RefreshLayout, and calling Layout() itself, which rewrites the viewer's
+-- fields. What is here does none of those. A frame of our own polls, reads which bars are
+-- shown, and moves them with SetPoint - anchors live in the engine, not in the Lua tables
+-- Blizzard's code reads back. Keep it that way: no field writes, no hooks, no scripts, and
+-- no calls to Blizzard's Lua methods on the viewer or its item frames.
 
 -- 12.1 removed UIParentBottomManagedFrameContainer; anchor to the player cast bar
 -- (the frame this option is named for), falling back to UIParent.
@@ -85,8 +80,104 @@ local function RepositionAll()
     RepositionBuffBarsAboveWidget()
 end
 
+--------------------------------------------------------------------------------
+-- Tracked bar stacking (read the taint rule at the top of the file first)
+--------------------------------------------------------------------------------
+
+local function IsSecret(value)
+    return issecretvalue ~= nil and issecretvalue(value)
+end
+
+local function ByLayoutIndex(a, b)
+    return a.layoutIndex < b.layoutIndex
+end
+
+-- The viewer's bars in Cooldown Manager order. Pooled frames that aren't in use have no
+-- layoutIndex. Returns nil if visibility is ever secret, which leaves Blizzard's layout be.
+local function CollectBars(viewer, includeHidden)
+    local bars = {}
+    for _, child in ipairs({ viewer:GetChildren() }) do
+        if child.layoutIndex and child.Bar and child.Icon then
+            local shown = child:IsShown()
+            if IsSecret(shown) then return nil end
+            if shown or includeHidden then
+                bars[#bars + 1] = child
+            end
+        end
+    end
+    table.sort(bars, ByLayoutIndex)
+    return bars
+end
+
+-- Same arithmetic as Blizzard's vertical grid layout: slot 0 on the viewer's own edge, each
+-- one after it a bar's height plus the Edit Mode padding further along.
+local function PlaceBars(viewer, bars, growUp)
+    local point = growUp and "BOTTOMLEFT" or "TOPLEFT"
+    local direction = growUp and 1 or -1
+    local padding = viewer.childYPadding or 0
+
+    for i, bar in ipairs(bars) do
+        local y = direction * (i - 1) * (bar:GetHeight() + padding)
+        local curPoint, curRelative, _, curX, curY = bar:GetPoint(1)
+        -- Only move what is out of place. Blizzard re-lays the bars out in their fixed
+        -- slots now and then, and comparing against the live anchor catches that too.
+        if curPoint ~= point or curRelative ~= viewer
+            or math.abs(curX) > 0.01 or math.abs(curY - y) > 0.01 then
+            bar:ClearAllPoints()
+            bar:SetPoint(point, viewer, point, 0, y)
+        end
+    end
+end
+
+-- The viewer, when its bars are ours to stack: shown, and laid out vertically.
+local function StackableViewer()
+    local viewer = BuffBarCooldownViewer
+    if viewer and viewer:IsShown() and not viewer.isHorizontal then
+        return viewer
+    end
+end
+
+local function StackBars()
+    local viewer = StackableViewer()
+    if not viewer then return end
+
+    local bars = CollectBars(viewer, false)
+    if bars then
+        PlaceBars(viewer, bars, Perskan.db.profile.trackedBarGrowth ~= "down")
+    end
+end
+
+-- Back to Blizzard's fixed slots, gaps and all, for when the option is switched off.
+local function RestoreBars()
+    local viewer = StackableViewer()
+    if not viewer then return end
+
+    local bars = CollectBars(viewer, true)
+    if bars then
+        PlaceBars(viewer, bars, viewer.layoutFramesGoingUp and true or false)
+    end
+end
+
+local stackFrame
+
+-- Live apply. The poll runs every frame, so a bar never spends a visible moment in its old
+-- slot; with the option off there is no poll at all.
+function Perskan:ApplyTrackedBarStacking()
+    if self:IsForeverClient() then return end
+
+    if self.db.profile.collapseTrackedBarGaps then
+        stackFrame = stackFrame or CreateFrame("Frame")
+        stackFrame:SetScript("OnUpdate", function() pcall(StackBars) end)
+    elseif stackFrame and stackFrame:GetScript("OnUpdate") then
+        stackFrame:SetScript("OnUpdate", nil)
+        pcall(RestoreBars)
+    end
+end
+
 Perskan:RegisterModule("BuffBars", function(self)
-    -- Nothing here installs unless one of the two anchors is actually on. Both hooks
+    self:ApplyTrackedBarStacking()
+
+    -- Nothing below installs unless one of the two anchors is actually on. Both hooks
     -- below run inside somebody else's execution - Blizzard's cast bar layout, the
     -- ExtraQuestButton addon's show/hide - and an addon function that runs there taints
     -- that execution whether or not it does any work. A tainted execution that goes on

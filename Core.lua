@@ -50,6 +50,7 @@ local LIVE_APPLIERS = {
     "ApplyHideBagsBar",
     "ApplyTargetFocusAuraSize",
     "ApplyLootRollPosition",
+    "ApplyTrackedBarStacking",
 }
 
 function Perskan:ApplyProfileSettings()

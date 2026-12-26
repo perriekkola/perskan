@@ -87,16 +87,19 @@ was deliberately moved away from.
   justification copied each pass - carries the text and colour. Nothing races. Blizzard's
   white hover highlight is reproduced by us when `nameplateNameDisableHoverHighlight` is
   off, rather than let through.
-- **Cooldown viewer taint rule**: nothing may write to, hook, or re-anchor
-  `BuffBarCooldownViewer`'s item frames. In 12.1 the viewer keeps its aura lookup in the
-  `CreateSecureAuraInstanceMap` proxy (`Blizzard_CooldownViewer/CooldownViewerSecure.lua`),
-  flagged `Enum.TableSecurityOption.DisallowTaintedAccess`, and Blizzard's aura pipeline
-  shows/hides item frames and indexes that map in the same execution
-  (`CooldownViewerMixin:OnUnitAura` → `CheckAuraAddedAlertTriggers`, and the item frame
-  pool's reset callback). Any taint left on an item frame therefore comes back as
+- **Cooldown viewer taint rule**: nothing may write a Lua field to, hook, script, or call
+  Blizzard's Lua methods (`Layout`, `RefreshLayout`, `GetItemFrames`...) on
+  `BuffBarCooldownViewer`'s item frames or, for stacking, the viewer. In 12.1 the viewer
+  keeps its aura lookup in the `CreateSecureAuraInstanceMap` proxy
+  (`Blizzard_CooldownViewer/CooldownViewerSecure.lua`), flagged
+  `Enum.TableSecurityOption.DisallowTaintedAccess`, and Blizzard's aura pipeline shows/hides
+  item frames and indexes that map in the same execution. Taint that reaches it comes back as
   "attempted to index a table that cannot be accessed while tainted (execution tainted by
-  'Perskan')". This is what removed the tracked-bar stacking options in 1.1.40; see the
-  long comment at the top of `Modules/BuffBars.lua` before trying it again.
+  'Perskan')", which is what got the first stacking option removed in 1.1.40. The current one
+  (`collapseTrackedBarGaps`, `trackedBarGrowth`) polls from its own frame, only reads
+  (`GetChildren`, `IsShown`, `layoutIndex`), and only moves bars with
+  `ClearAllPoints`/`SetPoint`, which leave nothing in the Lua tables Blizzard reads. See the
+  comment at the top of `Modules/BuffBars.lua` before changing it.
 - **Loot roll mover**: `Modules/LootRolls.lua` moves `GroupLootContainer` (the need/greed
   roll stack) by pointing it at a stand-in frame that is dragged in Edit Mode. Retail and
   Forever share Blizzard's loot roll and managed-frame code, so it is the same on both. The
@@ -189,7 +192,7 @@ was deliberately moved away from.
   to place pins on the world map canvas.
 - **Perskan.xml**: Load order — Options → Modules → Config → Core.
 - **Perskan.toc**: Manifest. `## Interface` is multi-interface and lists live retail
-  first (`120100`, Midnight 12.1.0), because addon managers show the first entry as the
+  first (`120107`, Midnight 12.1.7), because addon managers show the first entry as the
   addon's game version; `110207` trails it for The War Within and `16001` for WoW Forever.
   Bump the leading number when retail patches, or the manager reports the addon as built
   for an older game. Order matters only to the managers, not to the client: an addon loads
