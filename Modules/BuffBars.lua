@@ -35,10 +35,52 @@
 -- Blizzard's code reads back. Keep it that way: no field writes, no hooks, no scripts, and
 -- no calls to Blizzard's Lua methods on the viewer or its item frames.
 
--- 12.1 removed UIParentBottomManagedFrameContainer; anchor to the player cast bar
--- (the frame this option is named for), falling back to UIParent.
+-- Until the first cast after a reload, the cast bar isn't where it belongs. Edit Mode's
+-- initSystemAnchor parks every system at UIParent's TOPLEFT 0,0, and a cast bar left in its
+-- default position is then handed to BottomManagedFrameContainer, whose AddManagedFrame
+-- ignores frames that aren't shown. The hidden cast bar sits in the corner until a cast
+-- shows it, and anything anchored to it goes there too.
+local function CastBarIsParked(castBar)
+    if castBar:GetNumPoints() == 0 then return true end
+
+    local point, relativeTo, _, x, y = castBar:GetPoint(1)
+    return point == "TOPLEFT" and relativeTo == UIParent
+        and math.abs(x) < 0.1 and math.abs(y) < 0.1
+end
+
+local CONTAINER_SPACING = 10    -- ManagedFrameContainer's spacing
+local standIn
+
+-- A frame of our own in the slot the cast bar will take when it first shows: centred, on top
+-- of whatever the managed container already holds above the action bars.
+local function GetCastBarStandIn(castBar)
+    standIn = standIn or CreateFrame("Frame", nil, UIParent)
+
+    local scale = castBar:GetScale()
+    standIn:SetSize(castBar:GetWidth() * scale, castBar:GetHeight() * scale)
+
+    -- Read the container's offset rather than anchoring to it: empty, it has no height.
+    local y = castBar.bottomPadding or 0
+    local container = BottomManagedFrameContainer
+    if container then
+        y = y + (select(5, container:GetPoint(1)) or 0)
+        local height = container:GetHeight()
+        if height > 1 then
+            y = y + height + CONTAINER_SPACING
+        end
+    end
+
+    standIn:ClearAllPoints()
+    standIn:SetPoint("BOTTOM", UIParent, "BOTTOM", 0, y)
+    return standIn
+end
+
+-- What "the cast bar" means for the anchors right now.
 local function GetBottomAnchorFrame()
-    return PlayerCastingBarFrame or UIParent
+    local castBar = PlayerCastingBarFrame
+    if not castBar then return UIParent end
+    if CastBarIsParked(castBar) then return GetCastBarStandIn(castBar) end
+    return castBar
 end
 
 -- Put frame's BOTTOM yOffset above anchor's TOP, unless it is there already.
