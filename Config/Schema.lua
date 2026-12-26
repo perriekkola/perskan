@@ -533,6 +533,23 @@ addon.configSchema = {
             { type = "toggle", key = "anchorBuffBarsToWidgetFrame", name = "Anchor Buff Bars to Cast Bar",
               store = "bool", reload = true,
               desc = "Anchor BuffBarCooldownViewer above the cast bar. Requires a reload to take effect." },
+
+            { type = "divider", name = "Stacking" },
+            { type = "toggle", key = "collapseTrackedBarGaps", name = "Remove Gaps Between Bars",
+              store = "bool",
+              desc = "Blizzard keeps a fixed slot for every tracked bar, so an inactive one leaves "
+                  .. "an empty gap. This keeps the active bars stacked together, in the order set "
+                  .. "in the Cooldown Manager.",
+              apply = function() P():ApplyTrackedBarStacking() end },
+            { type = "select", key = "trackedBarGrowth", name = "Growth Direction",
+              desc = "Up starts the stack at the bottom of the tracked bar area, right above the "
+                  .. "cast bar when anchored to it. Down starts it at the top.",
+              disabled = function() return not profile().collapseTrackedBarGaps end,
+              values = {
+                  { value = "up", text = "Upwards" },
+                  { value = "down", text = "Downwards" },
+              },
+              apply = function() P():ApplyTrackedBarStacking() end },
         },
     },
     --------------------------------------------------------------------------------

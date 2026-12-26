@@ -122,6 +122,8 @@ local defaults = {
         -- Tracked Bars
         anchorBuffBarsToWidgetFrame = true,
         anchorExtraQuestButton = false,
+        collapseTrackedBarGaps = true,
+        trackedBarGrowth = "up",
         -- Damage Meter
         enableDamageMeterCustomization = false,
         damageMeterWidth = 200,
