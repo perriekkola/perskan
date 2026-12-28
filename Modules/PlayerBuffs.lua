@@ -23,7 +23,10 @@
 -- the Edit Mode aura settings drive our row instead of being ignored.
 --
 -- Shift+right-click hides the buff under the cursor. The arrow at the end of the row
--- opens the hidden list, where shift+right-click puts one back.
+-- opens the hidden buffs you have on you right now, where shift+right-click puts one
+-- back; its All Buffs button opens the Player Buffs settings page, which lists every
+-- buff seen so far. "Seen" is our own record (db.global.seenBuffs), taken from the same
+-- reads as below - the game has no list of buffs to ask for.
 --
 -- Why hiding only works while auras are readable
 -- ----------------------------------------------
@@ -125,6 +128,8 @@ end
 
 local holder, container, expander, hiddenPanel, combatPane
 local overlays, hiddenRows = {}, {}
+local activeBuffs = {}      -- [spellID] = true, from the last read that was allowed
+local activeStale = true    -- auras are secret now, so activeBuffs is a leftover
 local ApplyLayout           -- defined once every frame it touches exists
 local visibleAuras          -- index -> aura data, only while the shift overlay is armed
 local armed = false
@@ -198,14 +203,12 @@ local function IsSecret(value)
     return issecretvalue ~= nil and issecretvalue(value)
 end
 
--- The buffs the container is showing, in container order, or nil while auras are
--- secret. Every read goes through pcall: the index-based aura APIs raise a Lua error
+-- Every buff on the player, hidden ones included, or nil while auras are secret. Every read goes through pcall: the index-based aura APIs raise a Lua error
 -- from addon code the moment auras are secret, which is the state we bail out on.
-local function ReadVisibleBuffs()
+local function ReadPlayerBuffs()
     if InCombatLockdown() then return nil end
     if not (AuraUtil and AuraUtil.ForEachAura) then return nil end
 
-    local excluded = BuildExcludeMap()
     local auras, secret = {}, false
 
     local ok = pcall(AuraUtil.ForEachAura, "player", "HELPFUL", nil, function(auraData)
@@ -213,21 +216,62 @@ local function ReadVisibleBuffs()
             secret = true
             return true
         end
-        if not excluded[auraData.spellId] then
-            auras[#auras + 1] = auraData
-        end
+        auras[#auras + 1] = auraData
         -- Read the lot: the container picks its maxFrameCount off the *sorted* list,
         -- so stopping early at the icon limit could keep a different set than it shows.
         return false
     end, true)
 
     if not ok or secret then return nil end
+    return auras
+end
+
+-- The buffs the container is showing, in container order, or nil while auras are secret.
+local function ReadVisibleBuffs()
+    local all = ReadPlayerBuffs()
+    if not all then return nil end
+
+    local excluded = BuildExcludeMap()
+    local auras = {}
+    for _, auraData in ipairs(all) do
+        if not excluded[auraData.spellId] then
+            auras[#auras + 1] = auraData
+        end
+    end
 
     table.sort(auras, AuraUtil.DefaultAuraCompare or FallbackAuraCompare)
     while #auras > layout.maxAuras do
         table.remove(auras)
     end
     return auras
+end
+
+-- Refresh activeBuffs and add anything new to the seen record. Returns whether the
+-- lists drawn from them need a redraw. While auras are secret the last read is kept.
+local function ScanBuffs()
+    local auras = ReadPlayerBuffs()
+    if not auras then
+        local changed = not activeStale
+        activeStale = true
+        return changed
+    end
+
+    local changed = activeStale
+    activeStale = false
+
+    local seen = Perskan.db.global.seenBuffs
+    local current = {}
+    for _, auraData in ipairs(auras) do
+        local spellID = auraData.spellId
+        current[spellID] = true
+        seen[spellID] = true
+        if not activeBuffs[spellID] then changed = true end
+    end
+    for spellID in pairs(activeBuffs) do
+        if not current[spellID] then changed = true end
+    end
+    activeBuffs = current
+    return changed
 end
 
 --------------------------------------------------------------------------------
@@ -562,13 +606,10 @@ end
 -- The hidden list
 --------------------------------------------------------------------------------
 
-local RefreshHiddenPanel
+local RefreshHiddenPanel, NotifyBuffLists
 
 local function UnhideBuff(spellID)
-    hiddenBuffs()[spellID] = nil
-    -- Older saves may hold the ID as a string key.
-    hiddenBuffs()[tostring(spellID)] = nil
-    Perskan:ApplyPlayerBuffFilter()
+    Perskan:SetBuffHidden(spellID, false)
 
     local name = SpellDisplay(spellID)
     Perskan:Print(("%s is visible again."):format(name))
@@ -578,8 +619,7 @@ function HideBuffAt(index)
     local aura = visibleAuras and index and visibleAuras[index]
     if not aura then return end
 
-    hiddenBuffs()[aura.spellId] = true
-    Perskan:ApplyPlayerBuffFilter()
+    Perskan:SetBuffHidden(aura.spellId, true)
     Perskan:Print(("Hiding %s. Shift+right-click it in the hidden list (the arrow at the "
         .. "end of the buff row) to bring it back."):format(aura.name or ("spell " .. aura.spellId)))
 end
@@ -600,13 +640,20 @@ local function EnsureHiddenPanel()
 
     local hint = hiddenPanel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
     hint:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -2)
-    hint:SetText("Shift+right-click to show again")
     hiddenPanel.Hint = hint
 
     local empty = hiddenPanel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
     empty:SetPoint("TOPLEFT", hint, "BOTTOMLEFT", 0, -8)
-    empty:SetText("Nothing hidden yet.")
     hiddenPanel.Empty = empty
+
+    local allButton = CreateFrame("Button", nil, hiddenPanel, "UIPanelButtonTemplate")
+    allButton:SetSize(196, 22)
+    allButton:SetPoint("BOTTOM", hiddenPanel, "BOTTOM", 0, 10)
+    allButton:SetText("All Buffs...")
+    allButton:SetScript("OnClick", function()
+        hiddenPanel:Hide()
+        Perskan:OpenConfigPage("playerbuffs")
+    end)
 
     if ApplyLayout then ApplyLayout() end
     return hiddenPanel
@@ -648,7 +695,11 @@ end
 function RefreshHiddenPanel()
     if not hiddenPanel then return end
 
-    local ids = HiddenSpellIDs()
+    -- Only what is hidden *and* on you; the settings page has the full list.
+    local ids = {}
+    for _, spellID in ipairs(HiddenSpellIDs()) do
+        if activeBuffs[spellID] then ids[#ids + 1] = spellID end
+    end
     local names = {}
     for _, spellID in ipairs(ids) do
         names[spellID] = (SpellDisplay(spellID))
@@ -676,8 +727,30 @@ function RefreshHiddenPanel()
         previous = row
     end
 
+    hiddenPanel.Hint:SetText(activeStale and "Can't update now - last known buffs"
+        or "Shift+right-click to show again")
+    hiddenPanel.Empty:SetText("No hidden buffs active.")
     hiddenPanel.Empty:SetShown(#ids == 0)
-    hiddenPanel:SetHeight(58 + math.max(#ids, 1) * 24)
+    hiddenPanel:SetHeight(90 + math.max(#ids, 1) * 24)
+end
+
+-- Redraw whichever of the two lists is open: the panel here and the settings page.
+function NotifyBuffLists()
+    if hiddenPanel and hiddenPanel:IsShown() then
+        RefreshHiddenPanel()
+    end
+    if Perskan._refreshBuffList then Perskan._refreshBuffList() end
+end
+
+-- Aura events arrive in bursts, so one read covers everything in the next half second.
+local scanPending = false
+local function ScheduleScan()
+    if scanPending then return end
+    scanPending = true
+    C_Timer.After(0.5, function()
+        scanPending = false
+        if ScanBuffs() then NotifyBuffLists() end
+    end)
 end
 
 local function ToggleHiddenPanel()
@@ -686,6 +759,7 @@ local function ToggleHiddenPanel()
         panel:Hide()
         return
     end
+    if ScanBuffs() then NotifyBuffLists() end
     RefreshHiddenPanel()
     panel:Show()
 end
@@ -713,7 +787,8 @@ local function EnsureExpander()
     expander:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         GameTooltip:AddLine("Hidden Buffs")
-        GameTooltip:AddLine(("%d hidden"):format(#HiddenSpellIDs()), 1, 1, 1)
+        GameTooltip:AddLine(("%d hidden in total"):format(#HiddenSpellIDs()), 1, 1, 1)
+        GameTooltip:AddLine("Click for the ones active now.", 0.7, 0.7, 0.7, true)
         GameTooltip:AddLine("Shift+right-click a buff to hide it.", 0.7, 0.7, 0.7, true)
         GameTooltip:Show()
     end)
@@ -849,20 +924,62 @@ function Perskan:ApplyPlayerBuffFilter()
         pcall(container.SetAuraGroupCandidateFilters, container, "buffs",
             { excludeSpellIDs = BuildExcludeMap() })
     end
-    if hiddenPanel and hiddenPanel:IsShown() then
-        RefreshHiddenPanel()
-    end
+    NotifyBuffLists()
     Rearm()
 end
 
--- Also reachable from the settings window, for when the arrow is behind something.
-function Perskan:ToggleHiddenBuffList()
-    if not holder then
-        self:Print("The filterable buff row isn't running - enable it under "
-            .. "Unit Frames -> Player Buffs and reload.")
-        return
+function Perskan:SetBuffHidden(spellID, hide)
+    local list = hiddenBuffs()
+    list[spellID] = hide and true or nil
+    -- Older saves may hold the ID as a string key.
+    list[tostring(spellID)] = nil
+    -- Keeps an ID typed into the search box listed after it is shown again.
+    self.db.global.seenBuffs[spellID] = true
+    self:ApplyPlayerBuffFilter()
+end
+
+-- Rows for the settings page, by name: every buff seen on this account plus everything
+-- hidden. `search` matches part of a name or the start of a spell ID; a complete spell ID
+-- also finds a buff that hasn't been seen yet.
+function Perskan:GetBuffList(search, hiddenOnly)
+    if ScanBuffs() and hiddenPanel and hiddenPanel:IsShown() then
+        RefreshHiddenPanel()
     end
-    ToggleHiddenPanel()
+
+    local hidden = BuildExcludeMap()
+    local ids = {}
+    for spellID in pairs(hidden) do ids[spellID] = true end
+    if not hiddenOnly then
+        for spellID in pairs(self.db.global.seenBuffs) do ids[spellID] = true end
+    end
+
+    search = strtrim(search or ""):lower()
+    local typedID = search:match("^%d+$") and tonumber(search)
+    -- Spell IDs are 32-bit; anything longer makes the spell API raise.
+    if typedID and typedID > 0 and typedID <= 2147483647 and not hiddenOnly
+        and C_Spell and C_Spell.GetSpellInfo and C_Spell.GetSpellInfo(typedID) then
+        ids[typedID] = true
+    end
+
+    local list = {}
+    for spellID in pairs(ids) do
+        local name, icon = SpellDisplay(spellID)
+        if search == "" or name:lower():find(search, 1, true)
+            or (typedID and tostring(spellID):find(search, 1, true) == 1) then
+            list[#list + 1] = {
+                spellID = spellID,
+                name = name,
+                icon = icon,
+                hidden = hidden[spellID] or false,
+                active = not activeStale and activeBuffs[spellID] or false,
+            }
+        end
+    end
+    table.sort(list, function(a, b)
+        if a.name ~= b.name then return a.name < b.name end
+        return a.spellID < b.spellID
+    end)
+    return list
 end
 
 function Perskan:ClearHiddenBuffs()
@@ -917,15 +1034,21 @@ Perskan:RegisterModule("PlayerBuffs", function(self)
         elseif event == "UNIT_AURA" then
             -- The payload is secret in combat; we never read it, we just re-read the
             -- list ourselves when the overlay is up and that read is legal.
-            if arg1 == "player" then Rearm() end
+            if arg1 == "player" then
+                Rearm()
+                ScheduleScan()
+            end
         elseif event == "PLAYER_REGEN_DISABLED" then
             if armed then Arm() end
+            ScheduleScan()
         elseif event == "PLAYER_REGEN_ENABLED" then
             Rearm()
+            ScheduleScan()
         elseif event == "PLAYER_ENTERING_WORLD" then
             HideBlizzardBuffFrame()
             ReadBlizzardLayout()
             ApplyLayout()
+            ScheduleScan()
         elseif event == "EDIT_MODE_LAYOUTS_UPDATED" then
             -- A saved layout can move the frame or change the aura settings.
             ApplyEditModeState(EditModeActive())
