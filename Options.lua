@@ -17,6 +17,11 @@ function Perskan:IsForeverClient()
 end
 
 local defaults = {
+    global = {
+        -- Every buff ever read off the player, [spellID] = true: what the Player Buffs
+        -- settings page lists. Account-wide, unlike the hidden list.
+        seenBuffs = {},
+    },
     profile = {
         -- Camera
         cameraYawMoveSpeed = 50,

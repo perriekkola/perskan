@@ -133,7 +133,10 @@ was deliberately moved away from.
   clicked slot back to a spell ID means reading the aura list ourselves. It stands aside
   while Edit Mode is open and mirrors its layout off `BuffFrame.AuraContainer`
   (`iconStride`/`iconPadding`/`iconScale`/`isHorizontal`/`addIconsToRight`/`addIconsToTop`)
-  so the Edit Mode aura settings still drive the replacement row.
+  so the Edit Mode aura settings still drive the replacement row. The panel on the row's
+  arrow lists only hidden buffs that are active, off the last read allowed; its button opens
+  the `playerbuffs` settings page, whose `bufflist` control lists and searches every buff in
+  `db.global.seenBuffs` - our own record, since the game has no list of buffs to ask for.
 - **WoW Forever**: a Classic-line client (`_classic_beta_`, interface `16001`, i.e. 1.60.x)
   the addon also targets, declared as the third `## Interface` entry behind the two retail
   ones. `Perskan:IsForeverClient()` in Options.lua answers by interface version, using the
@@ -175,7 +178,7 @@ was deliberately moved away from.
   add a CVar or macro persistence workaround, and don't reintroduce the diagnostic probes.
   If settings appear not to persist on Forever, check that bug before looking here.
 - **Config/Schema.lua**: Data-driven description of the settings window — categories and
-  controls (`toggle`/`range`/`select`/`color`/`button`/`divider`) with `cvar`, `apply`,
+  controls (`toggle`/`range`/`select`/`color`/`button`/`divider`/`bufflist`) with `cvar`, `apply`,
   `reload`, `hidden`, `disabled` flags, plus optional `get`/`set` for settings that don't
   live in the profile. A category may carry `hidden` too, evaluated once when the window is
   built, and is then left out of the sidebar rather than opening onto an empty page.
@@ -184,6 +187,7 @@ was deliberately moved away from.
   category list on the left, a scrolling content pane (`MinimalScrollBar` paired through
   `ScrollUtil.InitScrollFrameWithScrollBar`), a Reload UI button that appears only when
   something asks for one, and a Profiles page. Exposes `Perskan:OpenConfig()` /
+  `OpenConfigPage(key)` /
   `RequestReload()` / `RefreshConfig()`.
 - **Core.lua**: Lifecycle glue. `OnEnable` iterates the registry (each module in a `pcall`
   so one failure can't abort the rest); `PLAYER_ENTERING_WORLD` re-asserts CVars;

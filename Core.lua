@@ -49,6 +49,7 @@ local LIVE_APPLIERS = {
     "ApplyHideSocialButton",
     "ApplyHideBagsBar",
     "ApplyTargetFocusAuraSize",
+    "ApplyPlayerBuffFilter",
     "ApplyLootRollPosition",
     "ApplyTrackedBarStacking",
 }

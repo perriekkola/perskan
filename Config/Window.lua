@@ -26,6 +26,7 @@ local SELECT_LABEL_H, SELECT_GAP, SELECT_DD_H = 16, 4, 30
 local DIVIDER_H = 24
 local BUTTON_H = 26
 local COLOR_H = 24
+local BUFF_SEARCH_H, BUFF_LIST_H, BUFF_ROW_H = 30, 300, 26
 
 local window, contentChild
 
@@ -404,6 +405,120 @@ local function BuildButton(parent, control)
     }
 end
 
+-- The searchable list of every known buff, each with a button to hide it or show it again.
+-- Data comes from Perskan:GetBuffList() in Modules/PlayerBuffs.lua.
+local function InitBuffRow(row, buff)
+    if not row.Icon then
+        local highlight = row:CreateTexture(nil, "HIGHLIGHT")
+        highlight:SetAllPoints(row)
+        highlight:SetColorTexture(1, 1, 1, 0.08)
+
+        row.Icon = row:CreateTexture(nil, "ARTWORK")
+        row.Icon:SetSize(20, 20)
+        row.Icon:SetPoint("LEFT", row, "LEFT", 4, 0)
+
+        row.Toggle = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+        row.Toggle:SetSize(64, 20)
+        row.Toggle:SetPoint("RIGHT", row, "RIGHT", -4, 0)
+        row.Toggle:SetScript("OnClick", function()
+            Perskan:SetBuffHidden(row.buff.spellID, not row.buff.hidden)
+        end)
+
+        row.Info = row:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+        row.Info:SetPoint("RIGHT", row.Toggle, "LEFT", -8, 0)
+
+        row.Label = row:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+        row.Label:SetPoint("LEFT", row.Icon, "RIGHT", 6, 0)
+        row.Label:SetPoint("RIGHT", row.Info, "LEFT", -8, 0)
+        row.Label:SetJustifyH("LEFT")
+        row.Label:SetWordWrap(false)
+
+        row:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            GameTooltip:SetSpellByID(self.buff.spellID)
+            GameTooltip:Show()
+        end)
+        row:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    end
+
+    row.buff = buff
+    row.Icon:SetTexture(buff.icon)
+    row.Icon:SetDesaturated(buff.hidden)
+    row.Label:SetText(buff.name)
+    row.Label:SetFontObject(buff.hidden and "GameFontDisable" or "GameFontHighlight")
+    row.Info:SetText((buff.active and "|cff40c040Active|r  " or "") .. buff.spellID)
+    row.Toggle:SetText(buff.hidden and "Show" or "Hide")
+end
+
+local function BuildBuffList(parent, control)
+    local host = CreateFrame("Frame", nil, parent)
+    host:SetSize(ContentWidth() - PAD - RIGHT_MARGIN, BUFF_SEARCH_H + BUFF_LIST_H)
+
+    local search = CreateFrame("EditBox", nil, host, "SearchBoxTemplate")
+    search:SetSize(260, 20)
+    search:SetPoint("TOPLEFT", host, "TOPLEFT", 6, 0)
+    search:SetAutoFocus(false)
+    AddTooltip(search, "Search Buffs", "Type part of a buff's name. A buff you haven't had "
+        .. "yet can be found by its full spell ID.")
+
+    local hiddenOnly = CreateFrame("CheckButton", nil, host, "UICheckButtonTemplate")
+    hiddenOnly:SetSize(24, 24)
+    hiddenOnly:SetPoint("LEFT", search, "RIGHT", 16, 0)
+    local hiddenOnlyLabel = hiddenOnly:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    hiddenOnlyLabel:SetPoint("LEFT", hiddenOnly, "RIGHT", 4, 0)
+    hiddenOnlyLabel:SetText("Hidden only")
+
+    local inset = CreateFrame("Frame", nil, host, "InsetFrameTemplate")
+    inset:SetPoint("TOPLEFT", host, "TOPLEFT", 0, -BUFF_SEARCH_H)
+    inset:SetPoint("BOTTOMRIGHT", host, "BOTTOMRIGHT", 0, 0)
+
+    local scrollBox = CreateFrame("Frame", nil, inset, "WowScrollBoxList")
+    scrollBox:SetPoint("TOPLEFT", inset, "TOPLEFT", 4, -4)
+    scrollBox:SetPoint("BOTTOMRIGHT", inset, "BOTTOMRIGHT", -22, 4)
+
+    local scrollBar = CreateFrame("EventFrame", nil, inset, "MinimalScrollBar")
+    scrollBar:SetPoint("TOPLEFT", scrollBox, "TOPRIGHT", 6, -2)
+    scrollBar:SetPoint("BOTTOMLEFT", scrollBox, "BOTTOMRIGHT", 6, 2)
+
+    local view = CreateScrollBoxListLinearView()
+    view:SetElementExtent(BUFF_ROW_H)
+    view:SetElementInitializer("Button", InitBuffRow)
+    ScrollUtil.InitScrollBoxListWithScrollBar(scrollBox, scrollBar, view)
+
+    local empty = inset:CreateFontString(nil, "ARTWORK", "GameFontDisable")
+    empty:SetPoint("CENTER", inset, "CENTER", -10, 0)
+
+    local function Refresh(keepScroll)
+        local onlyHidden = hiddenOnly:GetChecked() and true or false
+        local buffs = Perskan:GetBuffList(search:GetText(), onlyHidden)
+        scrollBox:SetDataProvider(CreateDataProvider(buffs),
+            keepScroll and ScrollBoxConstants.RetainScrollPosition or nil)
+        empty:SetText(search:GetText() ~= "" and "No buffs match your search."
+            or onlyHidden and "Nothing hidden yet."
+            or "Buffs are listed here once you've had them.")
+        empty:SetShown(#buffs == 0)
+    end
+
+    -- Hooked, not set: the template's own handler drives its placeholder and clear button.
+    search:HookScript("OnTextChanged", function() Refresh() end)
+    hiddenOnly:SetScript("OnClick", function() Refresh() end)
+
+    -- Called when a buff is hidden, shown, gained or lost.
+    Perskan._refreshBuffList = function()
+        if not host:IsVisible() then return end
+        Refresh(true)
+        Relayout()
+    end
+
+    return {
+        control = control,
+        primary = host,
+        frames = { host },
+        above = 0, body = BUFF_SEARCH_H + BUFF_LIST_H, below = 0,
+        refresh = function() Refresh(true) end,
+    }
+end
+
 local BUILDERS = {
     divider = function(parent, control) return BuildDivider(parent, control) end,
     toggle = BuildToggle,
@@ -411,6 +526,7 @@ local BUILDERS = {
     select = BuildSelect,
     color = BuildColor,
     button = function(parent, control) return BuildButton(parent, control) end,
+    bufflist = function(parent, control) return BuildBuffList(parent, control) end,
 }
 
 --------------------------------------------------------------------------------
@@ -676,6 +792,7 @@ function Perskan:BuildConfig()
         scrollFrame:SetVerticalScroll(0)
         contentChild:SetHeight(pages[key] and pages[key]:GetHeight() or 10)
     end
+    self._showConfigPage = ShowPage
 
     local listY = -TOP_PAD
     local function AddCategory(key, title, icon, builder)
@@ -810,5 +927,17 @@ function Perskan:OpenConfig()
     end
     if self._configWindow then
         self._configWindow:SetShown(not self._configWindow:IsShown())
+    end
+end
+
+-- Open (never close) the window on one category, by its key in Config/Schema.lua.
+function Perskan:OpenConfigPage(key)
+    if not self._configWindow then
+        self:BuildConfig()
+    end
+    if self._configWindow then
+        self._configWindow:Show()
+        self._configWindow:Raise()
+        self._showConfigPage(key)
     end
 end
